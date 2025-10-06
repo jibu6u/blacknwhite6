@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<title>VR 좌/우 렌더 — 전체 흑백 또는 10색 틴트</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+  #topbar{
+    position:fixed;left:10px;top:10px;z-index:30;display:flex;gap:10px;flex-wrap:wrap;align-items:center;
+    background:rgba(20,20,20,.72);color:#eee;border-radius:12px;padding:10px 12px;backdrop-filter:blur(6px)
+  }
+  #topbar label{font-size:13px;opacity:.95}
+  button,input[type="file"],select{
+    background:#2a2a2a;color:#fff;border:1px solid #444;border-radius:8px;padding:6px 10px;cursor:pointer
+  }
+  button:hover,input[type="file"]:hover,select:hover{background:#333}
+  canvas{display:block; touch-action: none;}
+</style>
+</head>
+<body>
+  <div id="topbar">
+    <label>비디오: <input id="fileVideo" type="file" accept="video/*" /></label>
+    <button id="play">재생/일시정지</button>
+
+    <label>Left 처리:
+      <select id="leftMode">
+        <option value="none">원본</option>
+        <option value="gray">전체 흑백</option>
+        <option value="t1">틴트 1</option>
+        <option value="t2">틴트 2</option>
+        <option value="t3">틴트 3</option>
+        <option value="t4">틴트 4</option>
+        <option value="t5">틴트 5</option>
+        <option value="t6">틴트 6</option>
+        <option value="t7">틴트 7</option>
+        <option value="t8">틴트 8</option>
+        <option value="t9">틴트 9</option>
+        <option value="t10">틴트 10</option>
+      </select>
+    </label>
+
+    <label>Right 처리:
+      <select id="rightMode">
+        <option value="none">원본</option>
+        <option value="gray">전체 흑백</option>
+        <option value="t1">틴트 1</option>
+        <option value="t2">틴트 2</option>
+        <option value="t3">틴트 3</option>
+        <option value="t4">틴트 4</option>
+        <option value="t5">틴트 5</option>
+        <option value="t6">틴트 6</option>
+        <option value="t7">틴트 7</option>
+        <option value="t8">틴트 8</option>
+        <option value="t9">틴트 9</option>
+        <option value="t10">틴트 10</option>
+      </select>
+    </label>
+
+    <label>형태:
+      <select id="shape">
+        <option value="flat">직사각형</option>
+        <option value="curved">커브드</option>
+      </select>
+    </label>
+    <label>거리(m):
+      <select id="dist">
+        <option>1.5</option>
+        <option selected>2.0</option>
+        <option>2.5</option>
+        <option>3.0</option>
+      </select>
+    </label>
+    <label>총 너비(m):
+      <select id="width">
+        <option>1.6</option>
+        <option selected>2.0</option>
+        <option>2.4</option>
+        <option>3.0</option>
+      </select>
+    </label>
+  </div>
+
+  <script type="module">
+    import * as THREE from "https://unpkg.com/three@0.160.0/build/three.module.js";
+    import { VRButton } from "https://unpkg.com/three@0.160.0/examples/jsm/webxr/VRButton.js";
+
+    // ---- Renderer / Scene / Camera ----
+    const renderer = new THREE.WebGLRenderer({antialias:true, alpha:false});
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.xr.enabled = true;
+    document.body.appendChild(renderer.domElement);
+    document.body.appendChild(VRButton.createButton(renderer));
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(70, innerWidth/innerHeight, 0.1, 100);
+    camera.position.set(0, 1.6, 0);
+    scene.add(camera);
+    onResize();
+    window.addEventListener('resize', onResize);
+    function onResize(){ renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix(); }
+
+    // ---- Video texture ----
+    const video = document.createElement('video');
+    video.playsInline = true; video.loop = true; video.muted = true; video.crossOrigin='anonymous';
+    const videoTex = new THREE.VideoTexture(video);
+    videoTex.colorSpace = THREE.SRGBColorSpace;
+
+    // placeholder
+    const ph = document.createElement('canvas'); ph.width=1920; ph.height=1080;
+    const g = ph.getContext('2d');
+    g.fillStyle="#0f1f35"; g.fillRect(0,0,1920,1080);
+    g.fillStyle="#cfe8ff"; g.font="72px system-ui"; g.textAlign="center"; g.textBaseline="middle";
+    g.fillText("Upload a video", 960, 540);
+    const phTex = new THREE.CanvasTexture(ph); phTex.colorSpace = THREE.SRGBColorSpace;
+
+    let sourceTex = phTex;
+
+    // ---- Tint palette ----
+    const palette = [
+      new THREE.Color(0xff4d4d), // t1
+      new THREE.Color(0x4dd2ff), // t2
+      new THREE.Color(0xff66ff), // t3
+      new THREE.Color(0xffc04d), // t4
+      new THREE.Color(0x80ff80), // t5
+      new THREE.Color(0x7d7dff), // t6
+      new THREE.Color(0xffff66), // t7
+      new THREE.Color(0x66ffcc), // t8
+      new THREE.Color(0xff99cc), // t9
+      new THREE.Color(0xb380ff), // t10
+    ];
+
+    function makeMat(){
+      return new THREE.ShaderMaterial({
+        uniforms:{
+          map:{value: sourceTex},
+          mode:{value:0},              // 0 none, 1 gray, 2 tint
+          tint:{value: new THREE.Color(1,1,1)},
+        },
+        vertexShader:`
+          varying vec2 vUv;
+          void main(){
+            vUv = uv;
+            gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.0);
+          }
+        `,
+        fragmentShader:`
+          precision highp float;
+          uniform sampler2D map;
+          uniform int mode;
+          uniform vec3 tint;
+          varying vec2 vUv;
+          void main(){
+            vec4 base = texture2D(map, vUv);
+            if(mode==0){
+              gl_FragColor = base;
+            }else if(mode==1){
+              float g = dot(base.rgb, vec3(0.299,0.587,0.114));
+              gl_FragColor = vec4(vec3(g), base.a);
+            }else{
+              float g = dot(base.rgb, vec3(0.299,0.587,0.114));
+              vec3 colored = g * tint;
+              gl_FragColor = vec4(colored, base.a);
+            }
+          }
+        `,
+        transparent:false
+      });
+    }
+
+    const matL = makeMat();
+    const matR = makeMat();
+
+    // ---- Screen group with two panels ----
+    const state = { dist:2.0, width:2.0, shape:"flat" };
+    let group = new THREE.Group(); scene.add(group);
+    let leftMesh, rightMesh;
+
+    function buildScreens(){
+      if(leftMesh){ group.remove(leftMesh); leftMesh.geometry.dispose(); }
+      if(rightMesh){ group.remove(rightMesh); rightMesh.geometry.dispose(); }
+
+      const totalW = state.width;
+      const aspect = 16/9;
+      const panelW = totalW*0.48;
+      const gap = totalW*0.04;
+      const panelH = panelW/aspect;
+
+      if(state.shape==="flat"){
+        const geo = new THREE.PlaneGeometry(panelW, panelH, 1, 1);
+        leftMesh  = new THREE.Mesh(geo.clone(), matL);
+        rightMesh = new THREE.Mesh(geo.clone(), matR);
+        leftMesh.position.set(- (panelW*0.5 + gap*0.5), 0, 0);
+        rightMesh.position.set(  (panelW*0.5 + gap*0.5), 0, 0);
+      }else{
+        const segX=64, segY=36;
+        const geoL = new THREE.PlaneGeometry(panelW, panelH, segX, segY);
+        const geoR = new THREE.PlaneGeometry(panelW, panelH, segX, segY);
+        const radius = state.width * 0.8;
+        bend(geoL, -panelW/2 - gap/2, radius);
+        bend(geoR, +panelW/2 + gap/2, radius);
+        leftMesh  = new THREE.Mesh(geoL, matL);
+        rightMesh = new THREE.Mesh(geoR, matR);
+      }
+      group.add(leftMesh, rightMesh);
+    }
+    function bend(geo, offsetX, radius){
+      const pos = geo.attributes.position;
+      for(let i=0;i<pos.count;i++){
+        const x = pos.getX(i)+offsetX, y=pos.getY(i);
+        const theta = x / radius;
+        const nx = Math.sin(theta)*radius;
+        const nz = radius - Math.cos(theta)*radius;
+        pos.setXYZ(i, nx, y, -nz);
+      }
+      pos.needsUpdate = true;
+      geo.computeVertexNormals();
+    }
+    function placeGroup(){
+      group.position.copy(camera.position);
+      const fwd = new THREE.Vector3(0,0,-1).applyQuaternion(camera.quaternion);
+      group.position.add(fwd.multiplyScalar(state.dist));
+      group.quaternion.copy(camera.quaternion);
+    }
+    buildScreens();
+    placeGroup();
+
+    // ---- UI ----
+    const $ = id=>document.getElementById(id);
+    $('fileVideo').addEventListener('change', e=>{
+      const f=e.target.files?.[0]; if(!f) return;
+      const url=URL.createObjectURL(f);
+      video.src=url;
+      video.onloadedmetadata=()=>{
+        sourceTex = new THREE.VideoTexture(video);
+        sourceTex.colorSpace = THREE.SRGBColorSpace;
+        matL.uniforms.map.value = sourceTex;
+        matR.uniforms.map.value = sourceTex;
+        $('play').click();
+      };
+    });
+    $('play').onclick = async ()=>{
+      if(sourceTex && sourceTex.isVideoTexture && !video.paused){ video.pause(); }
+      else { if(sourceTex && sourceTex.isVideoTexture) await video.play().catch(()=>{}); }
+    };
+
+    function applyMode(sel, mat){
+      const v = sel.value;
+      if(v==="none"){ mat.uniforms.mode.value = 0; }
+      else if(v==="gray"){ mat.uniforms.mode.value = 1; }
+      else {
+        mat.uniforms.mode.value = 2;
+        const idx = Math.max(1, Math.min(10, parseInt(v.substring(1),10))) - 1;
+        mat.uniforms.tint.value.copy(palette[idx]);
+      }
+    }
+    $('leftMode').onchange  = ()=>applyMode($('leftMode'),  matL);
+    $('rightMode').onchange = ()=>applyMode($('rightMode'), matR);
+    $('leftMode').dispatchEvent(new Event('change'));
+    $('rightMode').dispatchEvent(new Event('change'));
+
+    $('shape').onchange = ()=>{ state.shape = $('shape').value; buildScreens(); };
+    $('dist').onchange  = ()=>{ state.dist = parseFloat($('dist').value); };
+    $('width').onchange = ()=>{ state.width = parseFloat($('width').value); buildScreens(); };
+
+    // ---- Render loop ----
+    renderer.setAnimationLoop(()=>{
+      if(sourceTex && sourceTex.isVideoTexture && video.readyState>=2) sourceTex.needsUpdate = true;
+      placeGroup();
+      renderer.render(scene, camera);
+    });
+  </script>
+</body>
+</html>
